@@ -41,6 +41,7 @@ tauri-plugin-log = "~2.9"
 log = "0.4"
 regex = "1"
 chrono = "0.4"
+ignore = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
