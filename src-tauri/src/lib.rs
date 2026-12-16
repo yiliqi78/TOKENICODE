@@ -4004,6 +4004,78 @@ mod file_tree_tests {
         assert!(count(&nodes) <= 50, "got {} nodes", count(&nodes));
         assert_eq!(budget, 0);
     }
+
+    fn fresh_dir(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("tokenicode-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn child<'a>(nodes: &'a [FileNode], name: &str) -> &'a FileNode {
+        nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {}", name))
+    }
+
+    #[test]
+    fn gitignored_dir_is_listed_but_not_scanned() {
+        let root = fresh_dir("gitignore");
+        std::fs::write(root.join(".gitignore"), "reference/\nsecret.local\n").unwrap();
+        std::fs::write(root.join("secret.local"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src").join("main.rs"), b"x").unwrap();
+        let big = root.join("reference").join("deep");
+        std::fs::create_dir_all(&big).unwrap();
+        for f in 0..100 {
+            std::fs::write(big.join(format!("f{}.txt", f)), b"x").unwrap();
+        }
+
+        let mut budget = 20;
+        let nodes = read_dir_recursive(&root, 0, 8, &mut budget);
+
+        assert_eq!(child(&nodes, "reference").children.as_ref().unwrap().len(), 0);
+        assert_eq!(child(&nodes, "src").children.as_ref().unwrap().len(), 1);
+        // Ignored files are still shown, only ignored directories are skipped.
+        child(&nodes, "secret.local");
+        child(&nodes, ".gitignore");
+        assert!(budget > 0, "ignored dir must not use up the budget");
+    }
+
+    #[test]
+    fn nested_gitignore_and_reinclude() {
+        let root = fresh_dir("gitignore-nested");
+        std::fs::write(root.join(".gitignore"), "cache/\n").unwrap();
+        let pkg = root.join("pkg");
+        std::fs::create_dir_all(pkg.join("cache")).unwrap();
+        std::fs::create_dir_all(pkg.join("vendor")).unwrap();
+        std::fs::write(pkg.join("cache").join("a"), b"x").unwrap();
+        std::fs::write(pkg.join("vendor").join("b"), b"x").unwrap();
+        std::fs::write(pkg.join(".gitignore"), "vendor/\n!cache/\n").unwrap();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(root.join("cache").join("c"), b"x").unwrap();
+
+        let mut budget = usize::MAX;
+        let nodes = read_dir_recursive(&root, 0, 8, &mut budget);
+        let pkg_children = child(&nodes, "pkg").children.as_ref().unwrap();
+
+        assert_eq!(child(&nodes, "cache").children.as_ref().unwrap().len(), 0);
+        assert_eq!(child(pkg_children, "vendor").children.as_ref().unwrap().len(), 0);
+        assert_eq!(child(pkg_children, "cache").children.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn subfolder_of_repo_uses_parent_gitignore() {
+        let repo = fresh_dir("gitignore-repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".gitignore"), "generated/\n").unwrap();
+        let app = repo.join("app");
+        std::fs::create_dir_all(app.join("generated")).unwrap();
+        std::fs::write(app.join("generated").join("out.js"), b"x").unwrap();
+
+        let mut budget = usize::MAX;
+        let nodes = read_dir_recursive(&app, 0, 8, &mut budget);
+
+        assert_eq!(child(&nodes, "generated").children.as_ref().unwrap().len(), 0);
+    }
 }
 
 // ── Path access (Phase 3 §3.1) ───────────────────────────────────────────
@@ -4100,6 +4172,68 @@ fn read_dir_recursive(
     max_depth: u32,
     budget: &mut usize,
 ) -> Vec<FileNode> {
+    let mut gitignores = ancestor_gitignores(dir);
+    read_dir_inner(dir, current_depth, max_depth, budget, &mut gitignores)
+}
+
+/// `.gitignore` of a single directory, if it has one with at least one rule.
+fn dir_gitignore(dir: &std::path::Path) -> Option<ignore::gitignore::Gitignore> {
+    let file = dir.join(".gitignore");
+    if !file.is_file() {
+        return None;
+    }
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
+    // A malformed line only drops that line; keep the rules that parsed.
+    let _ = builder.add(&file);
+    builder.build().ok().filter(|gi| !gi.is_empty())
+}
+
+/// `.gitignore` files above `root` up to the repository root, outermost first,
+/// so opening a sub-folder of a repo still honors the repo's ignore rules.
+/// Empty when `root` is itself the repo root or is not inside a repo.
+fn ancestor_gitignores(root: &std::path::Path) -> Vec<ignore::gitignore::Gitignore> {
+    if root.join(".git").exists() {
+        return vec![];
+    }
+    let mut found = vec![];
+    let mut current = root.parent();
+    while let Some(dir) = current {
+        if let Some(gi) = dir_gitignore(dir) {
+            found.push(gi);
+        }
+        if dir.join(".git").exists() {
+            found.reverse();
+            return found;
+        }
+        current = dir.parent();
+    }
+    vec![]
+}
+
+/// Git semantics: the deepest `.gitignore` with a matching rule decides,
+/// including `!pattern` re-includes.
+fn is_gitignored(
+    gitignores: &[ignore::gitignore::Gitignore],
+    path: &std::path::Path,
+    is_dir: bool,
+) -> bool {
+    for gi in gitignores.iter().rev() {
+        match gi.matched(path, is_dir) {
+            ignore::Match::Ignore(_) => return true,
+            ignore::Match::Whitelist(_) => return false,
+            ignore::Match::None => {}
+        }
+    }
+    false
+}
+
+fn read_dir_inner(
+    dir: &std::path::Path,
+    current_depth: u32,
+    max_depth: u32,
+    budget: &mut usize,
+    gitignores: &mut Vec<ignore::gitignore::Gitignore>,
+) -> Vec<FileNode> {
     let mut nodes = vec![];
     if *budget == 0 {
         return nodes;
@@ -4107,6 +4241,13 @@ fn read_dir_recursive(
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return nodes,
+    };
+    let pushed = match dir_gitignore(dir) {
+        Some(gi) => {
+            gitignores.push(gi);
+            true
+        }
+        None => false,
     };
 
     // PATCH C (v0.10.5): snapshot is_dir() + lowercase name BEFORE sort_by.
@@ -4142,8 +4283,13 @@ fn read_dir_recursive(
         let path = entry.path();
         let is_dir = path.is_dir();
         *budget -= 1;
-        let children = if is_dir && current_depth < max_depth && *budget > 0 {
-            Some(read_dir_recursive(&path, current_depth + 1, max_depth, budget))
+        // A gitignored directory (a vendored reference repo, build output…)
+        // is listed but not scanned, so it can't use up the node budget.
+        // Gitignored files stay visible: local files such as CLAUDE.local.md
+        // or .claude/settings.local.json are usually gitignored.
+        let skip_scan = is_dir && is_gitignored(gitignores, &path, true);
+        let children = if is_dir && !skip_scan && current_depth < max_depth && *budget > 0 {
+            Some(read_dir_inner(&path, current_depth + 1, max_depth, budget, gitignores))
         } else if is_dir {
             Some(vec![]) // Placeholder for unexpanded dirs
         } else {
@@ -4156,6 +4302,9 @@ fn read_dir_recursive(
             is_dir,
             children,
         });
+    }
+    if pushed {
+        gitignores.pop();
     }
     nodes
 }
