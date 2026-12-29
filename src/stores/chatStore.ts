@@ -2,7 +2,6 @@ import { create } from 'zustand';
 import { useSessionStore } from './sessionStore';
 import type { ApiRetryStatus } from '../lib/api-retry';
 import type { FileAttachment } from '../hooks/useFileAttachments';
-import type { ImageAttachment } from '../lib/tauri-bridge';
 
 // --- Types ---
 
@@ -98,17 +97,6 @@ export interface SessionMeta {
   sessionId?: string;
   /** The desk-generated ID used as key in Rust StdinManager for sending follow-up messages */
   stdinId?: string;
-  /** True only after system:init confirms the stdin process finished startup and
-   *  can safely accept follow-up sendStdin writes (including pre-warm reuse). */
-  stdinReady?: boolean;
-  /** User text captured while a pre-warmed stdin exists but has not emitted
-   *  system:init yet. Flushed exactly once when that same stdin becomes ready. */
-  pendingReadyMessage?: {
-    stdinId: string;
-    text: string;
-    /** 随消息内联的图片附件（#105） */
-    images?: ImageAttachment[];
-  };
   /** Snapshot of the working directory at session spawn time — used by Rewind and
    *  other features that need the original cwd rather than the current global value */
   cwdSnapshot?: string;
@@ -850,8 +838,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             sessionMeta: {
               ...t.sessionMeta,
               stdinId: undefined,
-              stdinReady: false,
-              pendingReadyMessage: undefined,
             },
           }));
           return result ?? {};

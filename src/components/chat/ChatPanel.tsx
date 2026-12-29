@@ -836,10 +836,6 @@ async function startDraftSession(folderPath: string) {
 
     // Ensure tab exists before writing sessionMeta
     useChatStore.getState().ensureTab(draftId);
-    useChatStore.getState().setSessionMeta(draftId, {
-      stdinReady: false,
-      pendingReadyMessage: undefined,
-    });
 
     // Phase 2 §2.1: capture spawn-time fingerprint and config hash BEFORE
     // the async spawn so they reflect the config actually used, not whatever
@@ -894,8 +890,6 @@ async function startDraftSession(folderPath: string) {
       sessionId: spawnResult.sessionInfo.cli_session_id ?? undefined,
       envFingerprint: preEnvFingerprint,
       spawnedModel: model,
-      stdinReady: false,
-      pendingReadyMessage: undefined,
       // Phase 2 §2.1: lock in the pre-warm spawn config hash so the first
       // real user submit can detect drift correctly.
       // Uses pre-computed value captured before async spawn to avoid

@@ -148,55 +148,26 @@ export function completePendingCommand(tabId: string, opts: CompletePendingComma
   store.setSessionMeta(tabId, { pendingCommandMsgId: undefined });
 }
 
-function markStdinReady(tabId: string, stdinId: string | undefined, model: string | undefined) {
+function handleSessionInit(tabId: string, model: string | undefined) {
   const store = useChatStore.getState();
   const tab = store.getTab(tabId);
   const meta = tab?.sessionMeta ?? {};
-  const pendingReady = meta.pendingReadyMessage;
   const shouldStartTurn = tab?.sessionStatus === 'running' && !meta.turnStartTime;
   const startedAt = shouldStartTurn ? Date.now() : undefined;
 
   store.setSessionMeta(tabId, {
     ...(model !== undefined ? { model } : {}),
-    stdinReady: true,
     ...(shouldStartTurn ? {
       turnStartTime: startedAt,
       lastProgressAt: startedAt,
       inputTokens: 0,
       outputTokens: 0,
     } : {}),
-    ...(pendingReady?.stdinId === stdinId ? { pendingReadyMessage: undefined } : {}),
   });
 
   if (shouldStartTurn) {
     store.setActivityStatus(tabId, {
       phase: shouldRenderThinkingForTab(tabId) ? 'thinking' : 'writing',
-    });
-  }
-
-  if (stdinId && pendingReady?.stdinId === stdinId) {
-    bridge.sendStdin(stdinId, pendingReady.text, pendingReady.images).catch((err) => {
-      console.error('[TOKENICODE] Failed to flush ready-gated message:', err);
-      cleanupStdinRoute(stdinId);
-      store.setSessionMeta(tabId, {
-        stdinId: undefined,
-        stdinReady: false,
-        pendingReadyMessage: undefined,
-        pendingTurnMessageId: undefined,
-        pendingTurnInput: undefined,
-        pendingTurnAttachments: undefined,
-        turnStartTime: undefined,
-        lastProgressAt: undefined,
-        apiRetry: undefined,
-      });
-      store.setSessionStatus(tabId, 'error');
-      store.addMessage(tabId, {
-        id: generateMessageId(),
-        role: 'system',
-        type: 'text',
-        content: '预热会话就绪后发送首条消息失败，请重发一次。',
-        timestamp: Date.now(),
-      });
     });
   }
 }
@@ -1178,8 +1149,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
           } else {
             store.setSessionStatus(tabId, 'stopped');
             store.setSessionMeta(tabId, {
-              stdinReady: false,
-              pendingReadyMessage: undefined,
               turnStartTime: undefined,
               lastProgressAt: undefined,
               apiRetry: undefined,
@@ -1293,8 +1262,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                 cleanupStdinRoute(bgFlushStdinId);
                 store.setSessionMeta(tabId, {
                   stdinId: undefined,
-                  stdinReady: false,
-                  pendingReadyMessage: undefined,
                 });
                 store.setSessionStatus(tabId, 'error');
               });
@@ -1418,18 +1385,12 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
 
         // Delegate full finalization to lifecycle module (idempotent)
         if (bgStdinId) {
-          store.setSessionMeta(tabId, {
-            stdinReady: false,
-            pendingReadyMessage: undefined,
-          });
           handleProcessExitFinalize(bgStdinId);
         } else {
           // Fallback: no stdinId on message
           store.setSessionStatus(tabId, 'idle');
           store.setSessionMeta(tabId, {
             stdinId: undefined,
-            stdinReady: false,
-            pendingReadyMessage: undefined,
           });
           useSessionStore.getState().fetchSessions();
         }
@@ -1437,7 +1398,7 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
       }
       case 'system':
         if (msg.subtype === 'init') {
-          markStdinReady(tabId, msg.__stdinId, msg.model);
+          handleSessionInit(tabId, msg.model);
         } else if (msg.subtype === 'error') {
           // FI-3: Surface system errors in background tabs too
           store.addMessage(tabId, {
@@ -1505,8 +1466,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
       if (msg.type === 'result') {
         useChatStore.getState().setSessionStatus(finalizedRoute.tabId, 'stopped');
         useChatStore.getState().setSessionMeta(finalizedRoute.tabId, {
-          stdinReady: false,
-          pendingReadyMessage: undefined,
           turnStartTime: undefined,
           lastProgressAt: undefined,
           apiRetry: undefined,
@@ -1918,7 +1877,7 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
 
       case 'system':
         if (msg.subtype === 'init') {
-          markStdinReady(tabId, msg.__stdinId, msg.model);
+          handleSessionInit(tabId, msg.model);
         } else if (msg.subtype === 'error') {
           // FI-3: Surface system-level errors instead of silently dropping them
           const rawError = msg.message || msg.error || 'System error';
@@ -2392,8 +2351,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
           } else {
             setSessionStatus('stopped');
             setSessionMeta({
-              stdinReady: false,
-              pendingReadyMessage: undefined,
               turnStartTime: undefined,
               lastProgressAt: undefined,
               apiRetry: undefined,
@@ -2448,8 +2405,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
             setSessionMeta({
               sessionId: undefined,
               stdinId: undefined,
-              stdinReady: false,
-              pendingReadyMessage: undefined,
               providerSwitched: false,
               providerSwitchPendingText: undefined,
               modelSwitched: false,
@@ -2491,8 +2446,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                   apiRetry: undefined,
                   inputTokens: 0,
                   outputTokens: 0,
-                  stdinReady: false,
-                  pendingReadyMessage: undefined,
                 });
                 setActivityStatus({ phase: 'idle' });
                 agentActions.clearAgents();
@@ -2539,8 +2492,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                   envFingerprint: preEnvFingerprint,
                   spawnedModel: model,
                   spawnConfigHash: preSpawnConfigHash,
-                  stdinReady: false,
-                  pendingReadyMessage: undefined,
                 });
               } catch (retryErr) {
                 console.error('[TOKENICODE] Provider-switch auto-retry failed:', retryErr);
@@ -2893,8 +2844,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
                 cleanupStdinRoute(flushStdinId);
                 useChatStore.getState().setSessionMeta(tabId, {
                   stdinId: undefined,
-                  stdinReady: false,
-                  pendingReadyMessage: undefined,
                 });
                 setSessionStatus('error');
               });
@@ -2978,10 +2927,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
 
         // Delegate full finalization to the lifecycle module (idempotent)
         if (exitingStdinId) {
-          setSessionMeta({
-            stdinReady: false,
-            pendingReadyMessage: undefined,
-          });
           handleProcessExitFinalize(exitingStdinId);
         } else {
           // Fallback: no stdinId on message, clear manually
@@ -2989,8 +2934,6 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
           setSessionStatus('idle');
           setSessionMeta({
             stdinId: undefined,
-            stdinReady: false,
-            pendingReadyMessage: undefined,
             lastProgressAt: undefined,
             apiRetry: undefined,
           });
