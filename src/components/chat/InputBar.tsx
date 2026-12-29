@@ -1011,7 +1011,6 @@ export function InputBar() {
           inputTokens: 0,
           outputTokens: 0,
           teardownReason: undefined,
-          pendingReadyMessage: undefined,
           turnAcceptedForResume: false,
           ...pendingTurnMeta,
         });
@@ -1027,7 +1026,6 @@ export function InputBar() {
           apiRetry: undefined,
           inputTokens: 0,
           outputTokens: 0,
-          pendingReadyMessage: undefined,
         });
         setActivityStatus(tabId, { phase: 'thinking' });
       };
@@ -1039,7 +1037,6 @@ export function InputBar() {
       // stdinId exists when: (a) a pre-warmed process is waiting, or (b) follow-up in active session.
       const submitTabState = getActiveTabState();
       let stdinId = submitTabState.sessionMeta.stdinId;
-      let stdinReady = submitTabState.sessionMeta.stdinReady === true;
       let sentViaStdin = false;
 
       // Phase 2 §2.1/§2.2: unified config-mismatch check. If ANY of
@@ -1072,7 +1069,6 @@ export function InputBar() {
           // stream error handler will auto-retry without resume.
           setSessionMeta(tabId, { envFingerprint: undefined, providerSwitched: true, providerSwitchPendingText: text });
           stdinId = undefined;
-          stdinReady = false;
         } else {
           // Check if model changed since this process was spawned.
           // If so, kill the stale process and fall through to spawn a new one with --resume.
@@ -1089,7 +1085,6 @@ export function InputBar() {
             // Keep cliResumeId so we attempt resume (preserving context).
             setSessionMeta(tabId, { spawnedModel: undefined, modelSwitched: true, modelSwitchPendingText: text });
             stdinId = undefined;
-            stdinReady = false;
           } else {
             // Phase 2 §2.1/§2.2: catch-all config-drift check covering dimensions
             // not caught by the envFingerprint / spawnedModel gates above —
@@ -1105,16 +1100,9 @@ export function InputBar() {
               // Unlike provider/model switch, thinking-level-only changes do NOT
               // require stripping thinking blocks — signatures remain valid.
               stdinId = undefined;
-              stdinReady = false;
             } else {
               // ===== Send via stdin to existing persistent process (pre-warmed or follow-up) =====
-              if (!stdinReady) {
-                setSessionMeta(tabId, {
-                  pendingReadyMessage: { stdinId, text, images: inlineImages },
-                });
-                console.log('[TOKENICODE] pre-warm process not ready yet — holding first message until system:init');
-                return;
-              }
+              // The CLI may need its first input before it emits system:init.
               try {
                 markTurnThinking();
                 await bridge.sendStdin(stdinId, text, inlineImages);
@@ -1130,12 +1118,9 @@ export function InputBar() {
                 cleanupStdinRoute(stdinId);
                 setSessionMeta(tabId, {
                   stdinId: undefined,
-                  stdinReady: false,
-                  pendingReadyMessage: undefined,
                 });
                 setActivityStatus(tabId, { phase: 'idle' });
                 stdinId = undefined;
-                stdinReady = false;
               }
             } // close spawnConfigHash-mismatch else
           } // close spawnedModel-mismatch else
@@ -1185,10 +1170,6 @@ export function InputBar() {
         // the user might change while the spawn is in flight.
         const preSpawnConfigHash = spawnConfigHash();
         const preEnvFingerprint = envFingerprint();
-        setSessionMeta(tabId, {
-          stdinReady: false,
-          pendingReadyMessage: undefined,
-        });
 
         console.log('[TOKENICODE:session] starting session', { cwd, stdinId: preGeneratedId, mode: liveSessionMode, provider: useProviderStore.getState().activeProviderId, modelSwitch: !!didSwitchModel, resumeSessionId: existingSessionId });
 
@@ -1238,8 +1219,6 @@ export function InputBar() {
           sessionId: nextSessionId,
           envFingerprint: preEnvFingerprint,
           spawnedModel: resolveModelForProvider(selectedModel),
-          stdinReady: false,
-          pendingReadyMessage: undefined,
           // Phase 2 §2.1: lock in the spawn-time config hash for later
           // mismatch detection in handleSubmit and the drain paths.
           // Uses pre-computed value captured before async spawn to avoid
