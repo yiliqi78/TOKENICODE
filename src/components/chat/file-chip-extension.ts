@@ -14,6 +14,8 @@ export interface FileChipAttrs {
   fullPath: string;
   /** Short display label (filename or relative path) */
   label: string;
+  /** Whether the reference points to a folder in the file tree */
+  isDir?: boolean;
 }
 
 export const FileChipExtension = Node.create({
@@ -28,6 +30,11 @@ export const FileChipExtension = Node.create({
     return {
       fullPath: { default: '' },
       label: { default: '' },
+      isDir: {
+        default: false,
+        parseHTML: (element) => element.getAttribute('data-is-dir') === 'true',
+        renderHTML: (attributes) => ({ 'data-is-dir': attributes.isDir ? 'true' : 'false' }),
+      },
     };
   },
 
